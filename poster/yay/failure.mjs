@@ -16,9 +16,11 @@
 export const TRANSIENT_GIVE_UP_MS = 30 * 60 * 1000;
 
 // 「interrupted by another navigation」は、前のページ移動が時間切れで終わらないまま次の移動に進んだときに出る
-// （2026-10-12 16:41 に、これが3回続いて止まった）。つながりが遅いときの副作用なので、一時的な不調に数える
+// （2026-10-12 16:41 に、これが3回続いて止まった）。つながりが遅いときの副作用なので、一時的な不調に数える。
+// 「固まった可能性」は deadline.mjs の期限切れ。Chrome を開き直してもまた固まったときにここへ来る。
+// 3回で止めると、Chrome を開き直せば済む不調でも本人の手を待つことになるので、待って続ける側に入れる
 const TRANSIENT =
-  /Timeout \d+ms exceeded|サーバーの答えが無い|投稿欄が見つかりません|is interrupted by another navigation|net::ERR_|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed/i;
+  /Timeout \d+ms exceeded|サーバーの答えが無い|投稿欄が見つかりません|is interrupted by another navigation|net::ERR_|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|固まった可能性/i;
 
 /** 待てば直りうる失敗か。 */
 export const isTransient = (message) => TRANSIENT.test(message);
