@@ -14,7 +14,7 @@ import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { connect, createPost, deletePost, listJoinedGroups, openTarget, parkPage, postState, reloginYay, selfId, usedSelfFallback, waitForCard } from "./yay.mjs";
+import { connect, createPost, deletePost, forceShutChrome, listJoinedGroups, openTarget, parkPage, postState, reloginYay, selfId, usedSelfFallback, waitForCard } from "./yay.mjs";
 import { backoffMs, isTransient, nextStep, shouldGiveUp } from "./failure.mjs";
 import { append, pending, stats } from "./ledger.mjs";
 import { guardAccount, readId } from "../account-guard.mjs";
@@ -29,6 +29,7 @@ import { acquireLock, keepAwake } from "./single-instance.mjs";
 import { holdAfterReboot } from "../boot-guard.mjs";
 import { createProblem } from "../problem.mjs";
 import { createReloginGate } from "../relogin.mjs";
+import { hungPattern, withDeadline } from "../deadline.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LOGS = join(HERE, "logs");
@@ -305,6 +306,22 @@ let rotationOffset = 0; // サークルを順番に回すときの、次の始�
 let { browser, page } = await connect();
 page.on("dialog", (d) => d.accept());
 
+// 1つの投稿先（前の投稿を消す→開く→投稿→外から見えるか）にかけてよい時間。ふだんは長くても3〜4分
+// （待ちの上限の合計）。これを過ぎたら Chrome が固まったと見なす（2026-12-01 に、固まったタブを6時間待ち続けた）
+const TARGET_LIMIT_MS = 10 * 60 * 1000;
+// 周回の後始末（空のページに戻す・チャットの記録）と、起動時の確認にかけてよい時間
+const CHORE_LIMIT_MS = 5 * 60 * 1000;
+
+// 固まった Chrome を終わらせて、新しく起動し直してつなぐ。プロフィール（ログイン）はそのまま残る。
+// つなぎ直すだけ（reattach）では、同じ Chrome の固まったタブにまた当たるので、Chrome ごと開き直す
+async function reopenChrome(reason) {
+  log(`Chrome が固まったようです（${reason}）。Chrome を開き直します`);
+  await withDeadline(browser.close(), 10_000, "接続を閉じる").catch(() => {});
+  await forceShutChrome();
+  ({ browser, page } = await connect());
+  page.on("dialog", (d) => d.accept());
+}
+
 // 画面（ウインドウ／タブ）が閉じられたら、つなぎ直す。Chrome ごと終了されていれば、connect() が起動し直す
 async function reattach(reason) {
   log(`Chrome の画面が閉じられたようです（${reason}）。つなぎ直します`);
@@ -336,10 +353,10 @@ async function tryRelogin(msg) {
 // （2026-10-12 16:19 の再起動は、1回目の確認だけで2分かかった）
 for (let attempt = 1; ; attempt++) {
   try {
-    await openTarget(page, TARGETS[0]);
+    await withDeadline(openTarget(page, TARGETS[0]), CHORE_LIMIT_MS, "起動時の確認");
     // 自分のユーザー番号を、作りの揃った一覧の画面で先に読んで覚えておく。回数制限で読めないときは、前回覚えた番号を使う
     const knownId = readId(join(LOGS, "account.json"));
-    const me = await selfId(page, { fallback: knownId });
+    const me = await withDeadline(selfId(page, { fallback: knownId }), CHORE_LIMIT_MS, "自分の番号の読み取り");
     if (usedSelfFallback()) log("自分の番号を画面から読めなかったので、前回覚えた番号を使います（Yay の回数制限の可能性）");
     // アカウントを入れ替えていたら、前のアカウントの「消すための控え」は取り分ける（別のアカウントの投稿を消しに行って止まらないように）
     const swapped = guardAccount({ idFile: join(LOGS, "account.json"), ledgerFile: LEDGER, id: me });
@@ -351,6 +368,9 @@ for (let attempt = 1; ; attempt++) {
     if (attempt < 4 && !fatalPattern.test(msg) && isTransient(msg)) {
       log(`起動時の確認が遅れています（${attempt}回目）: ${msg}。少し待ってやり直します`);
       await sleep(backoffMs(attempt));
+      // 投稿役を入れ替えても、前から動いている Chrome につなぎ直すので、そこで固まったタブがあると何度やっても開けない
+      // （2026-12-01 18:31）。2回続けて開けなければ、Chrome ごと開き直す。1回だけならただ遅いことが多いので待つだけ
+      if (attempt >= 2) await reopenChrome(msg.slice(0, 60)).catch((e) => log(`Chrome を開き直せませんでした: ${e.message.split("\n")[0]}`));
       continue;
     }
     log(`止まります: 起動時の確認に失敗: ${msg}`);
@@ -400,11 +420,14 @@ try {
       if ((skipUntil.get(target) ?? 0) > cycles) continue;
       try {
         try {
-          await cycleTarget(page, target);
+          await withDeadline(cycleTarget(page, target), TARGET_LIMIT_MS, `(${target}) の投稿`);
         } catch (e) {
-          if (!closedPattern.test(e.message)) throw e;
-          await reattach(e.message.split("\n")[0].slice(0, 60));
-          await cycleTarget(page, target); // 1回だけやり直す（前の投稿は、記録にあるものとして消してから投稿する）
+          const reason = e.message.split("\n")[0].slice(0, 60);
+          if (hungPattern.test(e.message)) await reopenChrome(reason);
+          else if (closedPattern.test(e.message)) await reattach(reason);
+          else throw e;
+          // 1回だけやり直す（前の投稿は、記録にあるものとして消してから投稿する）
+          await withDeadline(cycleTarget(page, target), TARGET_LIMIT_MS, `(${target}) の投稿`);
         }
         failures = 0;
         transientStreak = 0;
@@ -454,8 +477,20 @@ try {
     }
     cycles++;
     reportStatus();
-    await parkPage(page); // 次の周回までの数分は、yay.space を開いたままにしない（CPU とメモリが居座る）
-    await snapshotChatsIfDue(page);
+    // 次の周回までの数分は、yay.space を開いたままにしない（CPU とメモリが居座る）。
+    // ここで固まっても周回の待ちに入れなくなるので、期限を付けて、過ぎたら Chrome を開き直す
+    try {
+      await withDeadline(
+        (async () => {
+          await parkPage(page);
+          await snapshotChatsIfDue(page);
+        })(),
+        CHORE_LIMIT_MS,
+        "周回の後始末",
+      );
+    } catch (e) {
+      await reopenChrome(e.message.split("\n")[0].slice(0, 60)).catch((err) => log(`Chrome を開き直せませんでした: ${err.message.split("\n")[0]}`));
+    }
     if (existsSync(STOP)) {
       log("STOP ファイルがあるので止めます");
       break;

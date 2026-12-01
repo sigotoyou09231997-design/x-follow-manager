@@ -5,7 +5,7 @@
 // 画面の作りに依存するので、見つからないときは推測せず投げる（呼び出し側は止まる）。
 // playwright は、このアプリ（poster/ の2つ上）の node_modules を使う（poster/discord と同じ）。
 import { createRequire } from "node:module";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -321,6 +321,58 @@ async function shutChrome() {
     if (!alive) return;
     await sleep(500);
   }
+}
+
+// 固まったタブがあっても、専用 Chrome を確実に終わらせる（2026-12-01、タブが CPU 98% のまま6時間固まった）。
+// shutChrome のように Playwright でつなぐと、各タブの初期化の返事を待って一緒に固まりうるので、
+// ブラウザ本体へ直接 Browser.close を送る。それでも残っていれば、ポートで待ち受けているプロセスを止める。
+// 投稿役を入れ替えるだけでは同じ Chrome につなぎ直すので、固まったタブが残ったまま開けない（12/1 18:31 に実際そうなった）
+export async function forceShutChrome() {
+  const portGone = async () => {
+    for (let i = 0; i < 20; i++) {
+      const alive = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false);
+      if (!alive) return true;
+      await sleep(500);
+    }
+    return false;
+  };
+  const ver = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(5000) })
+    .then((r) => r.json())
+    .catch(() => null);
+  if (!ver) return;
+  await new Promise((resolve) => {
+    let ws;
+    try {
+      ws = new WebSocket(ver.webSocketDebuggerUrl);
+    } catch {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {}
+      resolve();
+    }, 5000);
+    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Browser.close" }));
+    ws.onclose = ws.onerror = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  });
+  if (await portGone()) return;
+  let pids = [];
+  try {
+    pids = execFileSync("lsof", ["-nP", `-iTCP:${PORT}`, "-sTCP:LISTEN", "-t"]).toString().split(/\s+/).filter(Boolean);
+  } catch {
+    // 待ち受けが見つからない＝もう終わっている
+  }
+  for (const pid of pids) {
+    try {
+      process.kill(Number(pid), "SIGKILL");
+    } catch {}
+  }
+  await portGone();
 }
 
 function googleAccountFromConfig() {
