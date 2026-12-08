@@ -389,9 +389,14 @@ function googleAccountFromConfig() {
  *   → ログインできたか確かめる → 画面ありの Chrome を終わらせる（次の connect() が config の headless で開き直す）
  * 画面ありにするのは、Google のログインの窓は画面なしの Chrome を受け付けないことがあるため。数十秒だけ窓が出る。
  * パスワードを求められたら押さずにやめる（パスワードは扱わない）。
+ * force: ログインが生きていても入り直す（24時間で切れる前に入り直すため。login-clock.mjs）。この Chrome の中で
+ *   Yay のログインの鍵（cookie）だけを消してから、いつもの手順を通す。Google のログインは消さない。
  * @returns {Promise<{ ok: boolean, reason?: string }>}
  */
-export async function reloginYay({ log = () => {} } = {}) {
+// Yay のログインの鍵（2026-12-08 に専用 Chrome の cookie の名前で確かめた）。値は読まない
+export const YAY_LOGIN_COOKIES = ["__Host-yay_web_access_token", "__Host-yay_web_user_id"];
+
+export async function reloginYay({ log = () => {}, force = false } = {}) {
   await shutChrome();
   spawn(CHROME, chromeArgs({ port: PORT, profile: PROFILE, headless: false }), { detached: true, stdio: "ignore" }).unref();
   let browser = null;
@@ -403,9 +408,16 @@ export async function reloginYay({ log = () => {} } = {}) {
   try {
     const ctx = browser.contexts()[0];
     const page = ctx.pages().find((p) => !p.isClosed()) ?? (await ctx.newPage());
+    if (force) {
+      // 鍵を消さずに手順へ進むと「ログイン済み」で何もせず戻り、入り直したつもりで24時間の数え直しだけが進んでしまう
+      for (const name of YAY_LOGIN_COOKIES) await ctx.clearCookies({ name, domain: "yay.space" });
+    }
     await page.goto("https://yay.space/", { waitUntil: "domcontentloaded" });
     await sleep(3000);
-    if (!(await loggedOutNow(page))) return { ok: true }; // 開き直しただけで戻った
+    if (!(await loggedOutNow(page))) {
+      if (force) return { ok: false, reason: "ログインの鍵を消してもログアウトの画面にならない（鍵の名前が変わった？）" };
+      return { ok: true }; // 開き直しただけで戻った
+    }
     await page.getByText("ログイン", { exact: true }).first().click();
     const google = page.getByText("Googleで続ける").first();
     await google.waitFor({ state: "visible", timeout: 15000 });
