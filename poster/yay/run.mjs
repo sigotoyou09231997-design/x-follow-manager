@@ -14,7 +14,8 @@ import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { connect, createPost, deletePost, forceShutChrome, listJoinedGroups, openTarget, parkPage, postState, reloginYay, selfId, usedSelfFallback, waitForCard } from "./yay.mjs";
+import { connect, createPost, deletePost, forceShutChrome, listJoinedGroups, loggedOutNow, openTarget, parkPage, postState, reloginYay, selfId, usedSelfFallback, waitForCard } from "./yay.mjs";
+import { loginRefreshDue, readLoginAt, writeLoginAt } from "./login-clock.mjs";
 import { backoffMs, isTransient, nextStep, shouldGiveUp } from "./failure.mjs";
 import { append, pending, stats } from "./ledger.mjs";
 import { guardAccount, readId } from "../account-guard.mjs";
@@ -39,6 +40,7 @@ const CHAT_EVERY_MS = 30 * 60 * 1000;
 const ENGAGEMENT = join(LOGS, "engagement.jsonl"); // 消す直前に読んだ反応（分析用。analyze-engagement.mjs で集計）
 const STOP = join(HERE, "STOP");
 const LOCK = join(LOGS, "run.pid");
+const LOGIN_AT = join(LOGS, "login.json"); // 最後にログインし直した時刻（24時間で切れる前に入り直すため。login-clock.mjs）
 mkdirSync(LOGS, { recursive: true });
 
 const args = process.argv.slice(2);
@@ -337,13 +339,26 @@ const reloginGate = createReloginGate();
 async function tryRelogin(msg) {
   if (!/ログインが切れ/.test(msg) || !reloginGate.take()) return { ok: false, reason: "（試さない）" };
   log(`ログインが切れています。自分でログインし直します（数十秒だけ Chrome の窓が出ます）`);
-  const r = await reloginYay({ log });
+  return relogin({ force: false, done: "Yay のログインが切れたので、自動でログインし直しました" });
+}
+// 24時間で切れる前に、周回と周回のあいだで自分から入り直す（切れてから気づくまでの数分と、その周回の残りの投稿が抜けていた。
+// 2026-12-08 はタイムラインが30分空いた）。失敗しても止まらない（切れたら、今までどおり上の tryRelogin が入り直す）
+async function refreshLoginIfDue() {
+  if (!loginRefreshDue({ loginAt: readLoginAt(LOGIN_AT), now: Date.now(), cycleMs: INTERVAL * 1000 })) return;
+  if (!reloginGate.take()) return;
+  log("ログインが24時間で切れる前に、ログインし直します（数十秒だけ Chrome の窓が出ます）");
+  await relogin({ force: true, done: null });
+}
+async function relogin({ force, done }) {
+  const r = await reloginYay({ log, force });
   if (!r.ok) {
     log(`自分ではログインし直せませんでした: ${r.reason}`);
-    return r;
+  } else {
+    writeLoginAt(LOGIN_AT, Date.now());
+    log("ログインし直しました。続けます");
+    if (done) notify(done);
   }
-  log("ログインし直しました。続けます");
-  notify("Yay のログインが切れたので、自動でログインし直しました");
+  // 失敗しても、reloginYay が Chrome を閉じているので、つなぎ直しておく（つながないと次の操作が全部「閉じられた」で落ちる）
   await browser.close().catch(() => {});
   ({ browser, page } = await connect());
   page.on("dialog", (d) => d.accept());
@@ -435,7 +450,13 @@ try {
         badRounds.delete(target);
         if (problem.clear()) reportStatus(); // 直ったことを、次の周回の報告を待たずに画面へ
       } catch (e) {
-        const msg = e.message.split("\n")[0];
+        let msg = e.message.split("\n")[0];
+        // 時間切れに見えても、ログインが切れているだけのことがある（2026-12-08 23:23 は、切れた直後の失敗を一時的な不調と
+        // 数えて、気づいてログインし直すまで約6分、投稿先を2つ取りこぼした）。一時的な不調と数える前に、画面で確かめる
+        if (!/ログインが切れ/.test(msg) && isTransient(msg)) {
+          const out = await withDeadline(loggedOutNow(page), 15_000, "ログイン切れの確認").catch(() => false);
+          if (out) msg = `ログインが切れています (${msg.slice(0, 60)})`;
+        }
         // 一時的な不調（時間切れ・サーバーの答えが無い 等）は、止まらずに待って続ける。ログイン切れ・403/429 は別（すぐ止まる）。
         // この投稿先だけの問題とは限らないので、「3周続けて失敗した投稿先はお休み」にも数えない
         if (!fatalPattern.test(msg) && isTransient(msg)) {
@@ -455,7 +476,17 @@ try {
           }
           continue;
         }
-        if ((await tryRelogin(msg)).ok) continue; // この投稿先は次の周回で出す（前の投稿は記録にあるので、その時に消す）
+        if ((await tryRelogin(msg)).ok) {
+          // ログインし直せたら、この投稿先をすぐ出し直す（前は次の周回へ回していて、その投稿先が1周ぶん＝15分空いた。
+          // 2026-12-08 のタイムライン）。前の投稿は記録にあるので、消してから出す。やり直しも失敗したら、次の周回に任せる
+          try {
+            await withDeadline(cycleTarget(page, target), TARGET_LIMIT_MS, `(${target}) の投稿`);
+            failures = 0;
+          } catch (e2) {
+            log(`ログインし直したあとも失敗 (${target}): ${e2.message.split("\n")[0]}。次の周回で出します`);
+          }
+          continue;
+        }
         failures++;
         log(`失敗 (${target}) ${failures}回目: ${msg}`);
         problem.fail(msg);
@@ -491,6 +522,7 @@ try {
     } catch (e) {
       await reopenChrome(e.message.split("\n")[0].slice(0, 60)).catch((err) => log(`Chrome を開き直せませんでした: ${err.message.split("\n")[0]}`));
     }
+    if (!existsSync(STOP)) await refreshLoginIfDue().catch((e) => log(`ログインし直す途中で失敗: ${e.message.split("\n")[0]}`));
     if (existsSync(STOP)) {
       log("STOP ファイルがあるので止めます");
       break;
