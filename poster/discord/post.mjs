@@ -28,6 +28,7 @@ import { acquireLock, keepAwake } from "./single-instance.mjs";
 import { holdAfterReboot } from "../boot-guard.mjs";
 import { createProblem } from "../problem.mjs";
 import { chromeArgs } from "./chrome-args.mjs";
+import { forceShutChrome, portAlive } from "../chrome-shut.mjs";
 import { approveDiscordConsent, createReloginGate } from "../relogin.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -251,10 +252,20 @@ function todayCount() {
   return postedLines().filter((p) => new Date(p.t).toLocaleDateString("ja-JP") === today).length;
 }
 
+// つなぐのを待つ上限。時間切れを付けないと、固まった Chrome に当たったとき永久に返ってこない
+// （2026-12-10 19:47 に「Chrome を起動します」のまま10分止まった。待ち受けには答えるのに接続には答えなかった）
+const CONNECT_TIMEOUT_MS = 20000;
+
 async function connect() {
   try {
-    return await chromium.connectOverCDP(CDP);
-  } catch {}
+    return await chromium.connectOverCDP(CDP, { timeout: CONNECT_TIMEOUT_MS });
+  } catch (e) {
+    // 待ち受けているのにつながらない＝Chrome が固まっている。開き直さないと、何度入れ替えても同じ Chrome に当たって止まる
+    if (await portAlive(CONFIG.debugPort)) {
+      log(`Chrome が応答しません（${e.message.split("\n")[0].slice(0, 80)}）。Chrome を開き直します`);
+      if (!(await forceShutChrome(CONFIG.debugPort))) throw new Error("固まった Chrome を終わらせられません");
+    }
+  }
   log("Chrome を起動します");
   spawn(
     CHROME,
@@ -264,7 +275,7 @@ async function connect() {
   for (let i = 0; i < 30; i++) {
     await sleep(1000);
     try {
-      return await chromium.connectOverCDP(CDP);
+      return await chromium.connectOverCDP(CDP, { timeout: CONNECT_TIMEOUT_MS });
     } catch {}
   }
   throw new Error("Chrome に接続できません");
