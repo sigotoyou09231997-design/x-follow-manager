@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createReloginGate, judgeDiscordConsent, passGooglePopup } from "./relogin.mjs";
+import { createReloginGate, googleNeedsUser, judgeDiscordConsent, passGooglePopup } from "./relogin.mjs";
 
 // 2026-11-26 のログ・実際の許可画面に出た URL（state など毎回変わる所は適当な値）
 const BOARD =
@@ -46,7 +46,7 @@ function fakePopup(screens) {
   const popup = {
     clicks,
     isClosed: () => cur() === "closed",
-    url: () => "https://accounts.google.com/x",
+    url: () => (cur() === "challenge" ? "https://accounts.google.com/v3/signin/challenge/pk" : "https://accounts.google.com/x"),
     locator: (sel) => ({
       first: () => ({ isVisible: async () => sel.includes("password") && cur() === "password" }),
       count: async () => (sel.includes("data-identifier") && cur().ids ? cur().ids.length : 0),
@@ -80,8 +80,32 @@ test("Google: アカウントが1つなら選び、続行を押し、窓が閉�
 
 test("Google: パスワードを求められたら押さない", async () => {
   const p = fakePopup(["password"]);
-  assert.equal((await passGooglePopup(p, { timeoutMs: 5000 })).status, "refused");
+  const r = await passGooglePopup(p, { timeoutMs: 5000 });
+  assert.equal(r.status, "refused");
+  assert.equal(r.needsUser, true);
   assert.deepEqual(p.clicks, []);
+});
+
+// 2026-12-13: 専用 Chrome の Google アカウントが「ログアウト済み」で、選ぶとパスキーの本人確認（/challenge/pk）へ進んだ
+test("Google: 本人確認の画面は URL で見分ける", () => {
+  assert.equal(googleNeedsUser("https://accounts.google.com/v3/signin/challenge/pk?TL=abc"), true);
+  assert.equal(googleNeedsUser("https://accounts.google.com/signin/v2/challenge/pwd"), true);
+  assert.equal(googleNeedsUser("https://accounts.google.com/v3/signin/challenge/dp"), true);
+  assert.equal(googleNeedsUser("https://accounts.google.com/v3/signin/accountchooser"), false);
+  assert.equal(googleNeedsUser("https://accounts.google.com.evil.example/v3/signin/challenge/pk"), false);
+  assert.equal(googleNeedsUser("https://yay.space/"), false);
+  assert.equal(googleNeedsUser("なにか"), false);
+});
+
+test("Google: アカウントを選んだ先が本人確認なら、そこでは押さず、待たずに「本人が要る」と返す", async () => {
+  const p = fakePopup([{ ids: ["a@example.com"] }, "challenge"]);
+  const t0 = Date.now();
+  const r = await passGooglePopup(p, { timeoutMs: 60000 });
+  assert.equal(r.status, "refused");
+  assert.equal(r.needsUser, true);
+  assert.match(r.reason, /本人確認/);
+  assert.deepEqual(p.clicks, ["a@example.com"]);
+  assert.ok(Date.now() - t0 < 10000, "45秒の時間切れを待たずに返す");
 });
 
 test("Google: 候補が複数で、決めたアカウントが無ければ選ばない。決めてあればそれを選ぶ", async () => {

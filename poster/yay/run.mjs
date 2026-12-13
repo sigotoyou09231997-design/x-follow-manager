@@ -349,14 +349,46 @@ async function refreshLoginIfDue() {
   log("ログインが24時間で切れる前に、ログインし直します（数十秒だけ Chrome の窓が出ます）");
   await relogin({ force: true, done: null });
 }
+// Google が本人確認（パスキー）を求めたときは、止まらずに窓を出して待つ（2026-12-13 本人「ログイン切れたら、毎回そっちでログインするようにして」）。
+// パスキー（Touch ID）は本人にしか通せないので、そこだけを待ち、通ったら自分で続きへ進む。待つ間は画面へ理由を出し、1時間ごとに知らせ直す。
+const USER_VERIFY_WAIT_MS = 12 * 60 * 60 * 1000;
+const NEED_USER_MSG = "Google の本人確認が要ります。Mac に出ている Yay の窓で、パスキー（Touch ID）を通してください";
 async function relogin({ force, done }) {
-  const r = await reloginYay({ log, force });
+  let lastReport = 0;
+  let lastNotify = 0;
+  const r = await reloginYay({
+    log,
+    force,
+    userWaitMs: USER_VERIFY_WAIT_MS,
+    stopReason: () => (existsSync(STOP) ? "待っている間に止められました" : null),
+    onNeedUser: (reason) => {
+      log(`${reason}。Chrome の窓を出したまま、本人が通すのを待ちます（最長${Math.round(USER_VERIFY_WAIT_MS / 3600000)}時間）`);
+      problem.fail(NEED_USER_MSG);
+      notify(NEED_USER_MSG);
+      lastReport = lastNotify = Date.now();
+      return reportStatus();
+    },
+    onWait: () => {
+      const now = Date.now();
+      if (now - lastReport >= 60_000) {
+        lastReport = now;
+        reportStatus(); // 待っている間も、画面が「Mac から応答がありません」にならないように
+      }
+      if (now - lastNotify >= 60 * 60_000) {
+        lastNotify = now;
+        notify(NEED_USER_MSG);
+      }
+    },
+  });
   if (!r.ok) {
     log(`自分ではログインし直せませんでした: ${r.reason}`);
   } else {
     writeLoginAt(LOGIN_AT, Date.now());
-    log("ログインし直しました。続けます");
-    if (done) notify(done);
+    log(r.byUser ? "本人確認が通り、ログインできました。続けます" : "ログインし直しました。続けます");
+    if (r.byUser) {
+      notify("Yay にログインできました。投稿を続けます");
+      if (problem.clear()) reportStatus(); // 「本人確認が要ります」の表示を、次の投稿を待たずに消す
+    } else if (done) notify(done);
   }
   // 失敗しても、reloginYay が Chrome を閉じているので、つなぎ直しておく（つながないと次の操作が全部「閉じられた」で落ちる）
   await browser.close().catch(() => {});
@@ -476,7 +508,10 @@ try {
           }
           continue;
         }
-        if ((await tryRelogin(msg)).ok) {
+        const again = await tryRelogin(msg);
+        // 本人確認が済まないまま時間切れ・中止になったら、止まる理由にそれを書く（「ログインが切れています」だけでは何をすればよいか分からない）
+        if (!again.ok && again.needsUser) msg = `ログインが切れています。${NEED_USER_MSG}（${again.reason}）`;
+        if (again.ok) {
           // ログインし直せたら、この投稿先をすぐ出し直す（前は次の周回へ回していて、その投稿先が1周ぶん＝15分空いた。
           // 2026-12-08 のタイムライン）。前の投稿は記録にあるので、消してから出す。やり直しも失敗したら、次の周回に任せる
           try {
