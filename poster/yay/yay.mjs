@@ -5,7 +5,7 @@
 // 画面の作りに依存するので、見つからないときは推測せず投げる（呼び出し側は止まる）。
 // playwright は、このアプリ（poster/ の2つ上）の node_modules を使う（poster/discord と同じ）。
 import { createRequire } from "node:module";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -391,14 +391,64 @@ function googleAccountFromConfig() {
  * パスワードを求められたら押さずにやめる（パスワードは扱わない）。
  * force: ログインが生きていても入り直す（24時間で切れる前に入り直すため。login-clock.mjs）。この Chrome の中で
  *   Yay のログインの鍵（cookie）だけを消してから、いつもの手順を通す。Google のログインは消さない。
- * @returns {Promise<{ ok: boolean, reason?: string }>}
+ * Google が本人確認（パスキーなど）を求めたとき（2026-12-13）: そこは本人にしか通せないので、userWaitMs を渡されていれば、
+ *   窓を閉じずに前へ出し、Yay の画面がログイン済みになるまで待つ（本人が Touch ID を通せば、そのまま続きへ進む）。
+ *   onNeedUser は待ち始めに1回、onWait は待っている間くり返し呼ぶ（知らせ・報告用）。stopReason が文を返したら待つのをやめる。
+ * @returns {Promise<{ ok: boolean, reason?: string, needsUser?: boolean, byUser?: boolean }>}
  */
 // Yay のログインの鍵（2026-12-08 に専用 Chrome の cookie の名前で確かめた）。値は読まない
 export const YAY_LOGIN_COOKIES = ["__Host-yay_web_access_token", "__Host-yay_web_user_id"];
 
-export async function reloginYay({ log = () => {}, force = false } = {}) {
+// Yay の画面がログイン済みか（画面の字を読むだけ。押さない・通信しない）。読めなければ null
+async function yayLoggedIn(page) {
+  if (page.isClosed()) return null;
+  return page
+    .evaluate(() => {
+      if (location.hostname !== "yay.space" || document.readyState !== "complete") return false;
+      const shown = (t) =>
+        [...document.querySelectorAll("a,button,span,div,p")].some((e) => e.childElementCount === 0 && e.textContent.trim() === t && e.offsetParent !== null);
+      // 読み込みの途中の白い画面を「ログイン済み」と見ないよう、中身がある画面だけを数える
+      return (document.body?.innerText.length ?? 0) > 200 && !(shown("ログイン") && shown("新規登録"));
+    })
+    .catch(() => null);
+}
+
+/**
+ * 本人が Google の本人確認を通して、Yay の画面がログイン済みになるのを待つ。
+ * Google の窓が開いている間は数えない。2回続けてログイン済みに見えたら通ったとする（切り替わりの一瞬を拾わないため）。
+ * Google の窓が期限切れになっても、本人が Yay の画面で「Googleで続ける」からやり直せば、ここで気づける。
+ * @returns {Promise<{ ok: boolean, reason?: string }>}
+ */
+export async function waitForUserLogin(
+  page,
+  ctx,
+  { timeoutMs, stopReason = () => null, onWait = () => {}, pollMs = 3000, sleepFn = sleep, now = () => Date.now(), loggedIn = yayLoggedIn } = {},
+) {
+  const started = now();
+  let streak = 0;
+  while (now() - started < timeoutMs) {
+    const stop = stopReason();
+    if (stop) return { ok: false, reason: stop };
+    const googleOpen = ctx.pages().some((p) => !p.isClosed() && /^https:\/\/accounts\.google\.com\//.test(p.url()));
+    if (!googleOpen && (await loggedIn(page)) === true) {
+      if (++streak >= 2) return { ok: true };
+    } else streak = 0;
+    onWait(now() - started);
+    await sleepFn(pollMs);
+  }
+  return { ok: false, reason: "Google の本人確認（パスキー）が済んでいません" };
+}
+
+// 専用 Chrome の窓をいちばん前へ出す（できなくても先へ進む。知らせは別に出している）
+function bringToFront(pid) {
+  if (!pid) return;
+  execFile("osascript", ["-e", `tell application "System Events" to set frontmost of (first process whose unix id is ${pid}) to true`], () => {});
+}
+
+export async function reloginYay({ log = () => {}, force = false, userWaitMs = 0, onNeedUser = () => {}, onWait = () => {}, stopReason = () => null } = {}) {
   await shutChrome();
-  spawn(CHROME, chromeArgs({ port: PORT, profile: PROFILE, headless: false }), { detached: true, stdio: "ignore" }).unref();
+  const chrome = spawn(CHROME, chromeArgs({ port: PORT, profile: PROFILE, headless: false }), { detached: true, stdio: "ignore" });
+  chrome.unref();
   let browser = null;
   for (let i = 0; i < 40 && !browser; i++) {
     await sleep(1000);
@@ -427,8 +477,20 @@ export async function reloginYay({ log = () => {}, force = false } = {}) {
     if (popup) {
       const r = await passGooglePopup(popup, { account: googleAccountFromConfig(), log });
       if (r.status !== "done") {
+        if (r.needsUser && userWaitMs > 0) {
+          // 本人確認は本人にしか通せない。窓を閉じずに前へ出して、通るのを待つ
+          await onNeedUser(r.reason);
+          bringToFront(chrome.pid);
+          await popup.bringToFront().catch(() => {});
+          const w = await waitForUserLogin(page, ctx, {
+            timeoutMs: userWaitMs,
+            onWait,
+            stopReason: () => stopReason() ?? (browser.isConnected() ? null : "Chrome の窓が閉じられました"),
+          });
+          return w.ok ? { ok: true, byUser: true } : { ok: false, reason: w.reason, needsUser: true };
+        }
         await popup.close().catch(() => {});
-        return { ok: false, reason: r.reason };
+        return { ok: false, reason: r.reason, needsUser: r.needsUser === true };
       }
     }
     await sleep(3000);

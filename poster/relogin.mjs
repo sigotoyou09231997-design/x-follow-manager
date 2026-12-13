@@ -92,9 +92,24 @@ export async function approveDiscordConsent(page, { log = () => {} } = {}) {
 }
 
 /**
+ * Google が本人確認（パスキー・パスワード・2段階の確認）を求めている画面か。URL だけで見分ける（画面に触らない）。
+ * 2026-12-13、専用 Chrome の中の Google アカウントが「ログアウト済み」になり、アカウントを選ぶと
+ * https://accounts.google.com/v3/signin/challenge/pk（パスキーで本人確認）へ進んだ。ここは本人にしか通せない。
+ */
+export function googleNeedsUser(url) {
+  try {
+    const u = new URL(url);
+    return u.hostname === "accounts.google.com" && /\/signin\/(?:v\d+\/)?challenge\//.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Google のログインの窓（ポップアップ）を、パスワードを打たずに通せるところまで進める。
  * 窓が自分で閉じたら（＝通った）終わり。パスワードの画面・選べないアカウント一覧では押さずに返す。
- * @returns {Promise<{ status: "done" | "refused", reason?: string }>}
+ * 本人確認を求められたら、押さずに needsUser: true で返す（呼び出し元が窓を出して、本人が通すのを待つ）。
+ * @returns {Promise<{ status: "done" | "refused", reason?: string, needsUser?: boolean }>}
  */
 export async function passGooglePopup(popup, { account, log = () => {}, timeoutMs = 45000 } = {}) {
   const until = Date.now() + timeoutMs;
@@ -106,7 +121,10 @@ export async function passGooglePopup(popup, { account, log = () => {}, timeoutM
       await sleep(1000);
       continue;
     }
-    if (await passwordShown(popup)) return { status: "refused", reason: "Google のパスワードを求められた" };
+    // 本人確認の画面では何も押さない。前は見分けられず、45秒待って「窓が進まない」とだけ返していた（2026-12-13）
+    if (googleNeedsUser(url) || (await passwordShown(popup))) {
+      return { status: "refused", needsUser: true, reason: "Google が本人確認（パスキーやパスワード）を求めています" };
+    }
     // アカウントを選ぶ画面
     const items = popup.locator("[data-identifier]");
     const n = await items.count().catch(() => 0);
