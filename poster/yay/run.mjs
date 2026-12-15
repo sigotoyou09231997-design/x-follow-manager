@@ -336,6 +336,9 @@ async function reattach(reason) {
 // Yay のログインは約24時間で切れることがあり（11/25 21時→11/26 20:57）、そのたびに止まって本人を待っていた。
 // 1時間に1回まで。ログインし直してもすぐまた切れるなら、制限やパスワード変更など別の原因なので、今までどおり止まって知らせる。
 const reloginGate = createReloginGate();
+// 24時間前の自分からの入り直しは、別の枠にする。同じ枠だと、その入り直しが失敗したとき、切れたあとの入り直しが
+// 「1時間に1回まで」で断られて止まる（2026-12-15 23:20 に失敗 → 23:23 に切れて「試さない」で止まった）
+const refreshGate = createReloginGate();
 async function tryRelogin(msg) {
   if (!/ログインが切れ/.test(msg) || !reloginGate.take()) return { ok: false, reason: "（試さない）" };
   log(`ログインが切れています。自分でログインし直します（数十秒だけ Chrome の窓が出ます）`);
@@ -345,7 +348,7 @@ async function tryRelogin(msg) {
 // 2026-12-08 はタイムラインが30分空いた）。失敗しても止まらない（切れたら、今までどおり上の tryRelogin が入り直す）
 async function refreshLoginIfDue() {
   if (!loginRefreshDue({ loginAt: readLoginAt(LOGIN_AT), now: Date.now(), cycleMs: INTERVAL * 1000 })) return;
-  if (!reloginGate.take()) return;
+  if (!refreshGate.take()) return;
   log("ログインが24時間で切れる前に、ログインし直します（数十秒だけ Chrome の窓が出ます）");
   await relogin({ force: true, done: null });
 }

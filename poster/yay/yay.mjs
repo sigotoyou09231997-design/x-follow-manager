@@ -309,6 +309,16 @@ export async function loggedOutNow(page) {
   return login && signup;
 }
 
+// ログアウトの見た目（ログイン・新規登録の帯）になるまで待つ。なったら true、時間切れなら false。時計と待ちは試験で差し替える
+export async function waitLoggedOut(page, { timeoutMs = 20000, pollMs = 1000, sleepFn = sleep, now = () => Date.now(), check = loggedOutNow } = {}) {
+  const started = now();
+  for (;;) {
+    if (await check(page)) return true;
+    if (now() - started >= timeoutMs) return false;
+    await sleepFn(pollMs);
+  }
+}
+
 // 専用 Chrome を終わらせる（ウインドウを閉じるのと同じ。プロフィールのログインは残る）。終わるまで待つ
 async function shutChrome() {
   const b = await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`).catch(() => null);
@@ -464,7 +474,17 @@ export async function reloginYay({ log = () => {}, force = false, userWaitMs = 0
     }
     await page.goto("https://yay.space/", { waitUntil: "domcontentloaded" });
     await sleep(3000);
-    if (!(await loggedOutNow(page))) {
+    let out = await loggedOutNow(page);
+    if (!out && force) {
+      // 鍵を消した直後は、上の帯が組み上がるのが遅いだけのことがある（2026-12-15 23:20 は3秒では間に合わず、
+      // 鍵だけ消えたまま失敗扱いで止まった）。待ってから、それでもだめなら読み込み直して、もう一度待つ
+      out = await waitLoggedOut(page);
+      if (!out) {
+        await page.reload({ waitUntil: "domcontentloaded" }).catch(() => {});
+        out = await waitLoggedOut(page);
+      }
+    }
+    if (!out) {
       if (force) return { ok: false, reason: "ログインの鍵を消してもログアウトの画面にならない（鍵の名前が変わった？）" };
       return { ok: true }; // 開き直しただけで戻った
     }

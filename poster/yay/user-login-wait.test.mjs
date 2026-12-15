@@ -53,3 +53,32 @@ test("時間いっぱい待っても通らなければ、理由を付けて返�
   assert.equal(r.ok, false);
   assert.equal(s.waits.length, 3);
 });
+
+// ログアウトの見た目になるのを待つところ（2026-12-15 23:20、鍵を消した直後の3秒では間に合わず失敗扱いで止まった）
+import { waitLoggedOut } from "./yay.mjs";
+
+function clock(outAt) {
+  let t = 0;
+  return {
+    opts: { timeoutMs: 20000, pollMs: 1000, now: () => t, sleepFn: async (ms) => (t += ms), check: async () => t >= outAt },
+    time: () => t,
+  };
+}
+
+test("waitLoggedOut: 数秒遅れてログアウトの見た目になるなら待って true", async () => {
+  const c = clock(8000);
+  assert.equal(await waitLoggedOut({}, c.opts), true);
+  assert.equal(c.time(), 8000);
+});
+
+test("waitLoggedOut: すでにログアウトなら待たずに true", async () => {
+  const c = clock(0);
+  assert.equal(await waitLoggedOut({}, c.opts), true);
+  assert.equal(c.time(), 0);
+});
+
+test("waitLoggedOut: ならないままなら時間切れで false", async () => {
+  const c = clock(Infinity);
+  assert.equal(await waitLoggedOut({}, c.opts), false);
+  assert.equal(c.time(), 20000);
+});
