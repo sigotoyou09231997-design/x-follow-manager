@@ -346,7 +346,49 @@ describe('Mac の投稿役向け（合鍵）', () => {
       })
       const yay = (r.body as { channels: Record<string, { hours: unknown; schedule: unknown }> }).channels.yay
       expect(yay.hours).toEqual([[6, 7, 8], null])
-      expect(yay.schedule).toEqual({ hour: 7, activeIndexes: [0], idle: false, nextHour: null })
+      expect(yay.schedule).toEqual({ hour: 7, activeIndexes: [0], idle: false, nextHour: null, quiet: false })
+    })
+
+    it('投稿しない時間帯は、文が当たっていても投稿役に paused: true（idle 付き）で答え、外れれば文を渡す', async () => {
+      await save('discord', ['いつもの文'], [null])
+      const quiet = await call(t.screen, { method: 'POST', ...AS_OWNER, body: { channel: 'discord', settings: { quietHours: [3, 4, 5, 17, 18, 19] } } })
+      expect(quiet.status).toBe(200)
+      expect((quiet.body as { snapshot: { settings: unknown } }).snapshot.settings).toEqual({
+        intervalMinutes: 60,
+        quietHours: [3, 4, 5, 17, 18, 19],
+      })
+      const text = (hour: number) => call(createPosterTextHandler({ store: t.store }, at(hour)), { method: 'GET', ...AS_MAC })
+      expect((await text(4)).body).toMatchObject({ messages: [], paused: true, idle: true })
+      expect((await text(18)).body).toMatchObject({ messages: [], paused: true, idle: true })
+      expect((await text(6)).body).toMatchObject({ messages: ['いつもの文'], paused: false, idle: false })
+      // 画面には、いまが投稿しない時間帯であることと、再開の時刻を返す
+      const screen = await call(createAutopostHandler({ store: t.store, authenticate: async () => OWNER }, at(17)), {
+        method: 'GET',
+        ...AS_OWNER,
+      })
+      const discord = (screen.body as { channels: Record<string, { schedule: unknown }> }).channels.discord
+      expect(discord.schedule).toEqual({ hour: 17, activeIndexes: [], idle: true, nextHour: 20, quiet: true })
+    })
+
+    it('投稿しない時間帯は Yay にも効き、空にすれば元どおり投稿する', async () => {
+      await save('yay', ['いつもの文'], [null])
+      const post = (quietHours: unknown) =>
+        call(t.screen, { method: 'POST', ...AS_OWNER, body: { channel: 'yay', settings: { quietHours } } })
+      const text = () => call(createPosterTextHandler({ store: t.store }, at(4)), { method: 'GET', ...AS_MAC, query: { ch: 'yay' } })
+      await post([3, 4, 5])
+      expect((await text()).body).toMatchObject({ messages: [], paused: true, idle: true })
+      await post([])
+      expect((await text()).body).toMatchObject({ messages: ['いつもの文'], paused: false, idle: false })
+    })
+
+    it('投稿しない時間帯の形がおかしい・一日中は保存しない', async () => {
+      const post = (quietHours: unknown) =>
+        call(t.screen, { method: 'POST', ...AS_OWNER, body: { channel: 'discord', settings: { quietHours } } })
+      expect((await post([24])).status).toBe(400)
+      expect((await post([1.5])).status).toBe(400)
+      expect((await post('3-6')).status).toBe(400)
+      expect((await post(Array.from({ length: 24 }, (_, h) => h))).status).toBe(400)
+      expect(t.store.rows.size).toBe(0)
     })
 
     it('時間帯の形がおかしければ保存しない', async () => {
@@ -428,18 +470,28 @@ describe('Mac の投稿役向け（合鍵）', () => {
       const r = await call(t.screen, { method: 'GET', ...AS_OWNER })
       const { channels } = r.body as { channels: Record<string, { settings: { intervalMinutes: number } }> }
       expect(Object.keys(channels).sort()).toEqual(['discord', 'xrepeat', 'yay'])
-      expect(channels.xrepeat.settings).toEqual({ intervalMinutes: 60 })
+      expect(channels.xrepeat.settings).toEqual({ intervalMinutes: 60, quietHours: [] })
     })
 
     it('画面から間隔を保存できる。範囲の外・xrepeat 以外・文と混ぜた送信は受けない', async () => {
       const post = (body: unknown) => call(t.screen, { method: 'POST', ...AS_OWNER, body })
       const ok = await post({ channel: 'xrepeat', settings: { intervalMinutes: 30 } })
       expect(ok.status).toBe(200)
-      expect((ok.body as { snapshot: { settings: unknown } }).snapshot.settings).toEqual({ intervalMinutes: 30 })
+      expect((ok.body as { snapshot: { settings: unknown } }).snapshot.settings).toEqual({ intervalMinutes: 30, quietHours: [] })
       expect((await post({ channel: 'xrepeat', settings: { intervalMinutes: 5 } })).status).toBe(400)
       expect((await post({ channel: 'xrepeat', settings: { intervalMinutes: 30.5 } })).status).toBe(400)
       expect((await post({ channel: 'discord', settings: { intervalMinutes: 30 } })).status).toBe(400)
       expect((await post({ channel: 'xrepeat', settings: { intervalMinutes: 30 }, messages: ['x'] })).status).toBe(400)
+    })
+
+    it('間隔と投稿しない時間帯は、送った方だけが変わる（間隔を変えても、休む時間は消えない）', async () => {
+      const post = (settings: unknown) => call(t.screen, { method: 'POST', ...AS_OWNER, body: { channel: 'xrepeat', settings } })
+      await post({ quietHours: [3, 4, 5] })
+      const r = await post({ intervalMinutes: 120 })
+      expect((r.body as { snapshot: { settings: unknown } }).snapshot.settings).toEqual({ intervalMinutes: 120, quietHours: [3, 4, 5] })
+      const q = await post({ quietHours: [17, 18, 19] })
+      expect((q.body as { snapshot: { settings: unknown } }).snapshot.settings).toEqual({ intervalMinutes: 120, quietHours: [17, 18, 19] })
+      expect((await post({})).status).toBe(400)
     })
 
     it('Mac の合鍵では xrepeat を読めず、状態も書けない（次に消す投稿の番号を書き換えさせない）', async () => {

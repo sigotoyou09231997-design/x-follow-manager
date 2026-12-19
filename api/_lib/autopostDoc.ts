@@ -35,25 +35,60 @@ export const X_REPEAT_INTERVAL = { min: 10, max: 24 * 60, default: 60 } as const
 export interface ChannelSettings {
   /** xrepeat の投稿の間隔（分）。ほかの投稿先では使わない（間隔は投稿役・サイトの側で決まる）。 */
   intervalMinutes: number
+  /**
+   * 投稿しない時間帯。日本時間の「時」（0〜23）を小さい順に。空なら一日中投稿してよい。
+   * 文ごとの時間帯（hours）より強い: この時間は、どの文が当たっていても投稿しない（2026-12-19、本人
+   * 「3時から6時は投稿しないとか、17時から20時は投稿しないとか」）。24時間ぜんぶは持たない（それは「止める」）。
+   */
+  quietHours: number[]
 }
 
-export const DEFAULT_SETTINGS: ChannelSettings = { intervalMinutes: X_REPEAT_INTERVAL.default }
+export const DEFAULT_SETTINGS: ChannelSettings = { intervalMinutes: X_REPEAT_INTERVAL.default, quietHours: [] }
+
+const isHour = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 23
+const sortedHours = (hours: number[]) => [...new Set(hours)].sort((a, b) => a - b)
 
 /** 保存されていた設定を読む。無い・壊れているところは既定値で埋める（読めないから投稿しない、にはしない）。 */
 export function readSettings(value: unknown): ChannelSettings {
-  const v = (value ?? {}) as { intervalMinutes?: unknown }
+  const v = (value ?? {}) as { intervalMinutes?: unknown; quietHours?: unknown }
   const n = v.intervalMinutes
   const ok = typeof n === 'number' && Number.isInteger(n) && n >= X_REPEAT_INTERVAL.min && n <= X_REPEAT_INTERVAL.max
-  return { intervalMinutes: ok ? (n as number) : DEFAULT_SETTINGS.intervalMinutes }
+  // 壊れた時間は捨てて、読める時間だけ休む。全部を捨てて空にすると、休ませていた時間に投稿が始まってしまう
+  const quiet = Array.isArray(v.quietHours) ? sortedHours(v.quietHours.filter(isHour)) : []
+  return {
+    intervalMinutes: ok ? (n as number) : DEFAULT_SETTINGS.intervalMinutes,
+    quietHours: quiet.length === 24 ? [] : quiet,
+  }
 }
 
-/** 画面から来た設定を検める。形が違えば DocError（読めないものを黙って既定値にすると、変えたつもりで変わらない）。 */
-export function cleanSettings(value: unknown): ChannelSettings {
-  const n = (value as { intervalMinutes?: unknown } | null)?.intervalMinutes
-  if (typeof n !== 'number' || !Number.isInteger(n) || n < X_REPEAT_INTERVAL.min || n > X_REPEAT_INTERVAL.max) {
-    throw new DocError(`間隔は${X_REPEAT_INTERVAL.min}分から${X_REPEAT_INTERVAL.max / 60}時間のあいだで選んでください`)
+/**
+ * 画面から来た設定を検めて、いまの設定に重ねる。送ってきた項目だけを変える（間隔だけを送る画面が、
+ * 投稿しない時間帯を消してしまわないように）。形が違えば DocError（読めないものを黙って既定値にすると、変えたつもりで変わらない）。
+ * 間隔は X（くり返し）にしか無いので、ほかの投稿先には送らせない（送れてしまうと、効かない設定を保存したことになる）。
+ */
+export function cleanSettings(value: unknown, current: ChannelSettings, channel: ChannelName): ChannelSettings {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new DocError('設定の形が正しくありません')
+  const v = value as { intervalMinutes?: unknown; quietHours?: unknown }
+  if (v.intervalMinutes === undefined && v.quietHours === undefined) throw new DocError('変える設定がありません')
+  const next = { ...current }
+  if (v.intervalMinutes !== undefined) {
+    const n = v.intervalMinutes
+    if (channel !== 'xrepeat') throw new DocError('この投稿先には投稿の間隔がありません')
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < X_REPEAT_INTERVAL.min || n > X_REPEAT_INTERVAL.max) {
+      throw new DocError(`間隔は${X_REPEAT_INTERVAL.min}分から${X_REPEAT_INTERVAL.max / 60}時間のあいだで選んでください`)
+    }
+    next.intervalMinutes = n
   }
-  return { intervalMinutes: n }
+  if (v.quietHours !== undefined) {
+    const q = v.quietHours
+    if (!Array.isArray(q) || !q.every(isHour)) throw new DocError('投稿しない時間帯が正しくありません')
+    const hours = sortedHours(q)
+    if (hours.length === 24) {
+      throw new DocError('一日中を投稿しない時間帯にはできません。止めたいときは「止める」を使ってください')
+    }
+    next.quietHours = hours
+  }
+  return next
 }
 
 export function isChannelName(value: unknown): value is ChannelName {
@@ -148,35 +183,44 @@ export interface Schedule {
   idle: boolean
   /** 休んでいるとき、次に投稿が始まる「時」。この先も使える文が無ければ null。 */
   nextHour: number | null
+  /** いまが「投稿しない時間帯」に入っている（文があってもこの時間は投稿しない）。画面の案内の言い分けに使う。 */
+  quiet: boolean
 }
 
 /**
  * その「時」に投稿に使う文。時間を決めた文が当たっていれば、その文だけを使う（朝の文を決めたら、朝は朝の文だけになる）。
  * 当たる文が無い時間は、時間を決めていない文を使う。それも無ければ空（＝その時間は投稿を休む）。
+ * 投稿しない時間帯（quietHours）に入っている時間は、文が当たっていても空。
  */
-export function activeIndexesAt(hours: Hours[], hour: number): number[] {
+export function activeIndexesAt(hours: Hours[], hour: number, quietHours: readonly number[] = []): number[] {
+  if (quietHours.includes(hour)) return []
   const timed = hours.flatMap((h, i) => (h?.includes(hour) ? [i] : []))
   if (timed.length > 0) return timed
   return hours.flatMap((h, i) => (h === null ? [i] : []))
 }
 
 /** 投稿先ごとの、いまの時間に使う文。yay は1回に1つだけ投稿するので、当たった文の先頭だけ。 */
-export function scheduleAt(channel: ChannelName, hours: Hours[], date: Date): Schedule {
+export function scheduleAt(
+  channel: ChannelName,
+  hours: Hours[],
+  date: Date,
+  quietHours: readonly number[] = []
+): Schedule {
   const limit = (indexes: number[]) => (channel === 'yay' ? indexes.slice(0, 1) : indexes)
   const hour = hourInJapan(date)
-  const activeIndexes = limit(activeIndexesAt(hours, hour))
+  const activeIndexes = limit(activeIndexesAt(hours, hour, quietHours))
   const idle = hours.length > 0 && activeIndexes.length === 0
   let nextHour: number | null = null
   if (idle) {
     for (let step = 1; step <= 24; step++) {
       const h = (hour + step) % 24
-      if (activeIndexesAt(hours, h).length > 0) {
+      if (activeIndexesAt(hours, h, quietHours).length > 0) {
         nextHour = h
         break
       }
     }
   }
-  return { hour, activeIndexes, idle, nextHour }
+  return { hour, activeIndexes, idle, nextHour, quiet: idle && quietHours.includes(hour) }
 }
 
 export interface PosterStatus {

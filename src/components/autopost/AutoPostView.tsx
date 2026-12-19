@@ -28,6 +28,7 @@ import { readAutopostTab, rememberAutopostTab, type AutopostTab } from '../../li
 import { Icon } from '../Icon'
 import { PauseControl, PosterStatusLine } from './ChannelControls'
 import { DayOverview } from './DayTimeline'
+import { QuietHours } from './QuietHours'
 import { RestartControl } from './RestartControl'
 import { XRepeatAccount } from './XRepeatAccount'
 import { XRepeatInterval } from './XRepeatInterval'
@@ -317,6 +318,7 @@ export function AutoPostView() {
         error={pauseError}
         onChange={(next) => void changePaused(next)}
       />
+      <QuietHours channel={current} snapshot={snap} onChanged={applySnapshot} />
       {current === 'xrepeat' ? (
         // サーバーが投稿するので、Mac の投稿役の再起動は関係ない。代わりに間隔を決める
         <>
@@ -331,12 +333,13 @@ export function AutoPostView() {
       )}
 
       <section className="surface-card autopost__card">
-        {draft.some((slot) => slot.hours !== null) && (
+        {(draft.some((slot) => slot.hours !== null) || (snap.settings?.quietHours ?? []).length > 0) && (
           // 書きかけの時間帯でそのまま描く（直すとすぐ帯が変わる）。まだ時間を選んでいない文は、帯では終日として扱う
           <DayOverview
             texts={draft.map((slot) => slot.text)}
             hours={draft.map((slot) => (slot.hours && slot.hours.length === 0 ? null : slot.hours))}
             oneOnly={current === 'yay'}
+            quietHours={snap.settings?.quietHours}
             nowHour={snap.schedule.hour}
           />
         )}
@@ -412,7 +415,7 @@ export function AutoPostView() {
         </p>
         {snap.schedule.idle && !snap.paused && (
           <p className="autopost__note autopost__note--idle" role="status">
-            いま（{snap.schedule.hour}時台）に使える文が無いので、投稿を休んでいます
+            いま（{snap.schedule.hour}時台）{snap.schedule.quiet ? 'は投稿しない時間帯な' : 'に使える文が無い'}ので、投稿を休んでいます
             {snap.schedule.nextHour !== null ? `（${snap.schedule.nextHour}時から再開）` : ''}。
           </p>
         )}

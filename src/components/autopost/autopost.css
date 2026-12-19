@@ -1672,3 +1672,32 @@
   white-space: pre-line;
   color: var(--text-h);
 }
+
+/* ---------------------------------------------------------------- 投稿しない時間帯（投稿先ごと） */
+
+.quiet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.quiet__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+/* 足す・やめる・保存するを1つずつ分けて並べる（1つの溝に詰めない） */
+.quiet__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 保存するは右へ寄せて、足すと見分ける */
+.quiet__actions .btn--primary {
+  margin-left: auto;
+}

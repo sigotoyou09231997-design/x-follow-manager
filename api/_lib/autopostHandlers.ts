@@ -58,7 +58,7 @@ function snapshot(row: ChannelRow, at: Date, account?: { username: string } | nu
     messages: row.messages,
     hours: row.hours,
     // いま（日本時間の何時か）どの文が使われるか。画面が「いまの文」の印と、休んでいる時間の案内に使う
-    schedule: scheduleAt(row.channel, row.hours, at),
+    schedule: scheduleAt(row.channel, row.hours, at, row.settings.quietHours),
     archive: [...row.archive].reverse(), // 新しいものが先
     version: row.version,
     savedAt: row.savedAt,
@@ -152,13 +152,18 @@ export function createAutopostHandler(deps?: Deps, now: () => Date = () => new D
       if (!channel) return res.status(400).json({ error: '投稿先が正しくありません' })
 
       if (body.settings !== undefined) {
-        // 設定（いまは X のくり返し投稿の間隔だけ）。文の保存・止めるとは混ぜない
-        if (channel !== 'xrepeat' || body.messages !== undefined || body.paused !== undefined) {
+        // 設定（X のくり返し投稿の間隔と、どの投稿先にもある「投稿しない時間帯」）。文の保存・止めるとは混ぜない
+        if (body.messages !== undefined || body.paused !== undefined) {
           return res.status(400).json({ error: 'リクエストの形式が不正です' })
         }
         try {
-          const settings = cleanSettings(body.settings)
-          return res.status(200).json({ snapshot: snapshot(await store.saveSettings(userId, channel, settings), now()) })
+          // 送ってきた項目だけを、いまの設定に重ねる（間隔だけを送る画面が、投稿しない時間帯を消さないように）
+          const current = await store.getChannel(userId, channel)
+          const settings = cleanSettings(body.settings, current.settings, channel)
+          const account = channel === 'xrepeat' ? await store.repeatAccount(userId) : undefined
+          return res
+            .status(200)
+            .json({ snapshot: snapshot(await store.saveSettings(userId, channel, settings), now(), account) })
         } catch (error) {
           if (error instanceof DocError) return res.status(400).json({ error: error.message })
           throw error
@@ -232,7 +237,7 @@ export function createPosterTextHandler(deps?: Pick<Deps, 'store'>, now: () => D
       if (row.messages.length === 0 && !row.paused) return res.status(404).json({ error: '文がまだ保存されていません' })
       // 時間帯ごとの文の選び分けは、ここ（サーバー）でやる。投稿役は「渡された文を順に使う」だけでよく、
       // 投稿役を入れ替えなくても時間帯が効く。
-      const { activeIndexes, idle } = scheduleAt(channel, row.hours, now())
+      const { activeIndexes, idle } = scheduleAt(channel, row.hours, now(), row.settings.quietHours)
       // 使える文が無い時間は、投稿役が見合わせるように「止められている」と答える。文を空で返しても、
       // 投稿役は読めない文として手元に控えた古い文で続けてしまう。画面の止めるとは区別できるよう idle も付ける。
       // paused は、止める機能より前の投稿役は読まない。そういう投稿役は止まらないので、

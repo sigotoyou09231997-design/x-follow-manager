@@ -86,8 +86,10 @@ export function PauseControl({ snapshot, now, busy, error, onChange }: PauseCont
   const text: Record<typeof state, { title: string; detail: string }> = {
     running: snapshot.schedule.idle
       ? {
-          title: '投稿を休む時間帯です',
-          detail: `いま（${snapshot.schedule.hour}時台）に使える文が無いので、投稿を見合わせています${
+          title: snapshot.schedule.quiet ? '投稿しない時間帯です' : '投稿を休む時間帯です',
+          detail: `いま（${snapshot.schedule.hour}時台）${
+            snapshot.schedule.quiet ? 'は投稿しない時間帯な' : 'に使える文が無い'
+          }ので、投稿を見合わせています${
             snapshot.schedule.nextHour !== null ? `（${snapshot.schedule.nextHour}時から再開）` : ''
           }。`,
         }
@@ -255,7 +257,7 @@ export function ChannelSwitchRow({ snapshot, now, busy, error, onChange, onOpenT
       : snapshot.schedule.idle && liveness === 'alive'
         ? {
             tone: 'rest',
-            status: `いまは投稿を休む時間帯です${snapshot.schedule.nextHour !== null ? `（${snapshot.schedule.nextHour}時から再開）` : ''}`,
+            status: `いまは投稿${snapshot.schedule.quiet ? 'しない' : 'を休む'}時間帯です${snapshot.schedule.nextHour !== null ? `（${snapshot.schedule.nextHour}時から再開）` : ''}`,
           }
         : {
             tone: liveness === 'alive' ? 'on' : snapshot.channel === 'xrepeat' && !status ? (snapshot.messages.length === 0 ? 'rest' : 'on') : 'warn',

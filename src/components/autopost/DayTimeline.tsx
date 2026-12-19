@@ -26,7 +26,12 @@ interface OverviewProps {
   oneOnly?: boolean
   /** いま（日本時間の何時か）。分かれば、その行に印を付ける。 */
   nowHour?: number
+  /** 投稿先の「投稿しない時間帯」。文が当たっていても投稿しないので、その時間は「投稿しない時間帯」の行にする。 */
+  quietHours?: number[]
 }
+
+/** 投稿しない時間帯の印。文の番号（0〜）とぶつからない値にして、休み（空）とも別の区間に分ける。 */
+const QUIET = -1
 
 const excerpt = (text: string) => text.replace(/\s*\n\s*/g, ' ').trim()
 
@@ -34,21 +39,23 @@ const excerpt = (text: string) => text.replace(/\s*\n\s*/g, ' ').trim()
  * 「何時から何時までは、どの文が投稿されるか」を、時刻の順に1行ずつ並べた一覧。
  * どの文も使われず投稿を休む時間も、1行として出す。
  */
-export function DayOverview({ texts, hours, oneOnly = false, nowHour }: OverviewProps) {
-  const segments = circularSegments(ownersByHour(hours, oneOnly))
+export function DayOverview({ texts, hours, oneOnly = false, nowHour, quietHours = [] }: OverviewProps) {
+  const owners = ownersByHour(hours, oneOnly).map((o, hour) => (quietHours.includes(hour) ? [QUIET] : o))
+  const segments = circularSegments(owners)
   return (
     <section className="daytable" aria-label="1日の流れ">
       <h4 className="daytable__title">1日の流れ</h4>
       <ol className="daytable__list">
         {segments.map((seg) => {
-          const rest = seg.owners.length === 0
+          const quiet = seg.owners[0] === QUIET
+          const rest = quiet || seg.owners.length === 0
           const now = nowHour !== undefined && segmentHas(seg, nowHour)
           return (
             <li key={seg.from} className={`daytable__row${rest ? ' daytable__row--rest' : ''}${now ? ' daytable__row--now' : ''}`}>
               <span className="daytable__time">{segmentLabel(seg)}</span>
               <span className="daytable__what">
                 {rest ? (
-                  <span className="daytable__text">投稿を休みます</span>
+                  <span className="daytable__text">{quiet ? '投稿しない時間帯' : '投稿を休みます'}</span>
                 ) : seg.owners.length > 1 ? (
                   <>
                     <b className="daytable__no">{seg.owners.map((o) => o + 1).join('・')}</b>

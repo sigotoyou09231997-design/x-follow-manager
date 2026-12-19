@@ -51,11 +51,16 @@ export interface Schedule {
   idle: boolean
   /** 休んでいるとき、次に投稿が始まる「時」。 */
   nextHour: number | null
+  /** いまが「投稿しない時間帯」に入っている。この項目より前のサーバーは返さない。 */
+  quiet?: boolean
 }
 
-/** 投稿先ごとの設定。いまは X（くり返し）の間隔だけ。 */
+/** 投稿先ごとの設定。 */
 export interface ChannelSettings {
+  /** X（くり返し）の間隔（分）。ほかの投稿先では使わない。 */
   intervalMinutes: number
+  /** 投稿しない時間帯（日本時間の「時」0〜23）。この項目より前のサーバーは返さない。無ければ空（一日中投稿する）。 */
+  quietHours?: number[]
 }
 
 /** X（くり返し）の間隔として選べるもの（分）。サーバーは10分〜24時間を受ける。 */
@@ -174,7 +179,8 @@ export async function setPaused(channel: ChannelName, paused: boolean): Promise<
 }
 
 /** X（くり返し）の間隔を保存する。 */
-export async function saveSettings(channel: ChannelName, settings: ChannelSettings): Promise<ChannelSnapshot> {
+/** 送った項目だけが変わる（サーバーが、いまの設定に重ねる）。 */
+export async function saveSettings(channel: ChannelName, settings: Partial<ChannelSettings>): Promise<ChannelSnapshot> {
   const { status, data } = await call<{ snapshot: ChannelSnapshot; error?: string }>('POST', { channel, settings })
   if (status < 200 || status >= 300) throw new Error(failureMessage(status, data))
   return data.snapshot

@@ -85,7 +85,7 @@ export async function runOne(deps: XRepeatDeps, userId: string, row: ChannelRow,
     if (ackNeeded) await deps.write(userId, base)
     return 'paused'
   }
-  const schedule = scheduleAt('xrepeat', row.hours, now)
+  const schedule = scheduleAt('xrepeat', row.hours, now, row.settings.quietHours)
   if (row.messages.length === 0 || schedule.activeIndexes.length === 0) {
     if (ackNeeded) await deps.write(userId, base)
     return 'idle'
