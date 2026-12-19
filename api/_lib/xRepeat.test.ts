@@ -13,7 +13,7 @@ function row(patch: Partial<ChannelRow> = {}): ChannelRow {
     messages: ['一つ目の文', '二つ目の文'],
     hours: [null, null],
     version: 1,
-    settings: { intervalMinutes: 60 },
+    settings: { intervalMinutes: 60, quietHours: [] },
     ...patch,
   }
 }
@@ -113,6 +113,18 @@ describe('X のくり返し投稿（1人ぶん）', () => {
     // 21時は、朝7〜9時の文しか無いので休み
     expect(await runOne(deps, 'u1', row({ messages: ['朝の文'], hours: [[7, 8, 9]] }), NOW)).toBe('idle')
     expect(calls.posted).toEqual([])
+  })
+
+  it('投稿しない時間帯は、文が当たっていても出さない。外れれば出す', async () => {
+    const { deps, calls } = fakeDeps()
+    // 21時。終日の文があっても、20時〜23時を投稿しない時間帯にしていれば休む
+    const quiet = row({ settings: { intervalMinutes: 60, quietHours: [20, 21, 22] } })
+    expect(await runOne(deps, 'u1', quiet, NOW)).toBe('idle')
+    expect(calls.posted).toEqual([])
+    // 17時〜20時だけなら、21時は投稿する
+    const evening = row({ settings: { intervalMinutes: 60, quietHours: [17, 18, 19] } })
+    expect(await runOne(deps, 'u1', evening, NOW)).toBe('posted')
+    expect(calls.posted).toEqual(['一つ目の文'])
   })
 
   it('失敗したら理由を status に残し、続けて失敗すると回数を数える。次は15分後にやり直す', async () => {

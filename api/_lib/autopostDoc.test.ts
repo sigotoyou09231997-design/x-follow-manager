@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { activeIndexesAt, applySave, cleanHours, DocError, hourInJapan, scheduleAt } from './autopostDoc.js'
+import { activeIndexesAt, applySave, cleanHours, DocError, hourInJapan, readSettings, scheduleAt } from './autopostDoc.js'
 
 // 日本時間の「時」を作る（UTC+9）。Vercel の時計は UTC なので、ずれていないかをここで見る
 const jst = (hour: number) => new Date(Date.UTC(2026, 9, 18, (hour - 9 + 24) % 24, 30))
@@ -65,7 +65,7 @@ describe('その時間に使う文', () => {
 
 describe('scheduleAt', () => {
   it('休んでいる時間は idle と、次に始まる時刻', () => {
-    expect(scheduleAt('discord', [[6, 7], [22]], jst(3))).toEqual({ hour: 3, activeIndexes: [], idle: true, nextHour: 6 })
+    expect(scheduleAt('discord', [[6, 7], [22]], jst(3))).toEqual({ hour: 3, activeIndexes: [], idle: true, nextHour: 6, quiet: false })
     expect(scheduleAt('discord', [[6, 7], [22]], jst(23))).toMatchObject({ idle: true, nextHour: 6 }) // 日をまたぐ
   })
 
@@ -73,9 +73,28 @@ describe('scheduleAt', () => {
     expect(scheduleAt('discord', [], jst(3))).toMatchObject({ activeIndexes: [], idle: false, nextHour: null })
   })
 
+  it('投稿しない時間帯は、当たる文があっても休み。再開は時間帯が明けた時', () => {
+    expect(scheduleAt('discord', [null], jst(4), [3, 4, 5])).toEqual({ hour: 4, activeIndexes: [], idle: true, nextHour: 6, quiet: true })
+    expect(scheduleAt('discord', [[4]], jst(4), [3, 4, 5])).toMatchObject({ idle: true, quiet: true }) // 文ごとの時間帯より強い
+    expect(scheduleAt('discord', [null], jst(6), [3, 4, 5])).toMatchObject({ activeIndexes: [0], idle: false, quiet: false })
+    // 夜をまたぐ（22時〜翌2時）
+    expect(scheduleAt('yay', [null], jst(23), [22, 23, 0, 1])).toMatchObject({ idle: true, nextHour: 2, quiet: true })
+  })
+
   it('yay は当たった文のうち先頭の1つだけ', () => {
     expect(scheduleAt('yay', [null, null], jst(12)).activeIndexes).toEqual([0])
     expect(scheduleAt('yay', [[12], [12]], jst(12)).activeIndexes).toEqual([0])
     expect(scheduleAt('discord', [null, null], jst(12)).activeIndexes).toEqual([0, 1])
+  })
+})
+
+describe('readSettings（保存されていた設定）', () => {
+  it('投稿しない時間帯が無い古い行は、空（一日中投稿する）として読む', () => {
+    expect(readSettings({ intervalMinutes: 30 })).toEqual({ intervalMinutes: 30, quietHours: [] })
+    expect(readSettings(null)).toEqual({ intervalMinutes: 60, quietHours: [] })
+  })
+
+  it('壊れた時間だけを捨て、読める時間は休む（全部を捨てると、休ませていた時間に投稿が始まる）', () => {
+    expect(readSettings({ intervalMinutes: 60, quietHours: [5, 'x', 3, 24, 3, 4] }).quietHours).toEqual([3, 4, 5])
   })
 })
