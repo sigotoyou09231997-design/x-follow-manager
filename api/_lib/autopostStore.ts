@@ -34,7 +34,8 @@ export function emptyChannel(channel: ChannelName): ChannelRow {
     paused: false,
     pausedAt: null,
     pauseReady: true,
-    settings: DEFAULT_SETTINGS,
+    // 投稿しない時間帯の配列を、ほかの行と取り違えて共有しないよう、毎回作り直す
+    settings: { ...DEFAULT_SETTINGS, quietHours: [] },
   }
 }
 
