@@ -566,9 +566,16 @@ try {
       break;
     }
     // 次の周回まで。1秒ごとに STOP を見る
+    // 待っている間も10分ごとに報告する。間隔を30分にすると無報告が20分を超え、
+    // 画面が「Mac から応答がありません」と誤って出すため（2026-12-24）
+    let reportedAt = Date.now();
     while (cycles < CYCLES && Date.now() - started < INTERVAL * 1000) {
       if (existsSync(STOP) || pause.paused) break; // 待っているあいだに止められたら、すぐ次の周回の頭（止めて待つところ）へ
       await sleep(1000);
+      if (Date.now() - reportedAt >= 10 * 60 * 1000) {
+        reportedAt = Date.now();
+        reportStatus();
+      }
     }
   }
   if (CLEANUP) {
