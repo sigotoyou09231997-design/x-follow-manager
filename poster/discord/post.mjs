@@ -344,9 +344,12 @@ async function run(browser) {
     }
 
     // 投稿のタイミングは画面の表示で決める。この最短間隔は、表示の読み違いで
-    // 連投してしまわないための保険だけ（サイト側の冷却は10分）
+    // 連投してしまわないための保険と、本人が投稿を減らしたいときの間隔（サイト側の冷却は10分）
     const waitMs = lastPostMs() + CONFIG.minGapSeconds * 1000 - Date.now();
     if (waitMs > 0 && !DRY) {
+      // 待っている間も10分ごとに報告する。間隔を30分にすると無報告が20分を超え、
+      // 画面が「Mac から応答がありません」と誤って出すため（2026-12-24）
+      if (Date.now() - lastReportAt >= 10 * 60 * 1000) reportStatus();
       await sleep(Math.min(waitMs, 5000));
       continue;
     }
