@@ -58,6 +58,16 @@ touch STOP               # 止める（作ったままなら次のログイン�
 - launchd のラベルは `local.discord-ch-auto-post` / `local.yay-auto-post`（plist は `~/Library/LaunchAgents/`）。
   フォルダを動かしたら、それぞれ `bash launchd.sh install` をやり直す（plist に絶対パスを書くため）
 
+## 休みの時間に、今回だけ投稿する（2026-12-26）
+
+投稿役のフォルダに `AWAKE` を置くと、書いた時刻までは時間帯の休みを無視して投稿する。後ろの秒数は、その間だけの投稿間隔（省略すると普段のまま）。
+時刻を過ぎれば自然に元へ戻る。画面の「投稿を止める」と `STOP` は、これより優先する。
+
+```
+echo "2026-12-26T06:00:00+09:00 1200" > poster/discord/AWAKE   # 6:00 まで、20分ごと
+echo "2026-12-26T06:00:00+09:00 1200" > poster/yay/AWAKE
+```
+
 ## Chrome の保存先（iCloud の外にある）— 2026-10-12
 
 `yay/chrome-profile` と `discord/chrome-profile` は、**実体を `~/Library/Application Support/auto-poster/<yay|discord>/chrome-profile` に置き、ここからはリンク**にしてある（コードは変えていない。`ls -l` で `->` が見える）。

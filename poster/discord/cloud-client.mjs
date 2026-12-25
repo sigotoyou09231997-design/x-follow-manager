@@ -9,9 +9,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { cleanMessages } from "./config.mjs";
+import { isAwake, readAwakeUntil } from "../awake.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TIMEOUT_MS = 8000;
+const AWAKE = join(HERE, "AWAKE"); // 「今回だけ」休みの時間も投稿する印（../awake.mjs）
 
 export function loadCloud(config) {
   const url = config.cloud?.url?.replace(/\/+$/, "");
@@ -48,7 +50,9 @@ export function parseState(body) {
 
 export async function pullState(cloud) {
   try {
-    return parseState(await call(cloud, "poster-text"));
+    const body = await call(cloud, "poster-text");
+    if (isAwake(body, readAwakeUntil(AWAKE))) return { paused: false, messages: null, problem: null };
+    return parseState(body);
   } catch (e) {
     // 404 は「文がまだ保存されていない」。止められていれば 404 にはならない（文が空でも200で返す）ので、止められてはいない
     if (e.status === 404) return { paused: false, messages: null, problem: "文がまだ保存されていません" };

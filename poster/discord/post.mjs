@@ -20,6 +20,7 @@ import { dirname, join } from "node:path";
 import { readConfig, readMessages, saveMessages } from "./config.mjs";
 import { loadCloud, pullState, pushStatus } from "./cloud-client.mjs";
 import { createPauseTracker } from "../pause-state.mjs";
+import { intervalNow } from "../awake.mjs";
 import { createEroypePoster } from "./eroype.mjs";
 import { createDissokuPoster } from "./dissoku.mjs";
 import { checkBoard } from "../board-visibility.mjs";
@@ -345,7 +346,8 @@ async function run(browser) {
 
     // 投稿のタイミングは画面の表示で決める。この最短間隔は、表示の読み違いで
     // 連投してしまわないための保険と、本人が投稿を減らしたいときの間隔（サイト側の冷却は10分）
-    const waitMs = lastPostMs() + CONFIG.minGapSeconds * 1000 - Date.now();
+    // 「今回だけ」の印に間隔があれば、その間だけそちらを使う（../awake.mjs）
+    const waitMs = lastPostMs() + intervalNow(join(HERE, "AWAKE"), CONFIG.minGapSeconds) * 1000 - Date.now();
     if (waitMs > 0 && !DRY) {
       // 待っている間も10分ごとに報告する。間隔を30分にすると無報告が20分を超え、
       // 画面が「Mac から応答がありません」と誤って出すため（2026-12-24）
